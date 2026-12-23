@@ -1,0 +1,7 @@
+# Python packages used by MediaKit
+rich>=13.0
+InquirerPy>=0.3.4
+yt-dlp>=2024.1.1
+
+# ffmpeg is required too, but it is not a pip package.
+# Install with:  winget install Gyan.FFmpeg
