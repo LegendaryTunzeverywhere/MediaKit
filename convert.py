@@ -1,9 +1,12 @@
-"""MediaKit converter - extract MP3 / WAV / M4A / FLAC / Opus from any media file.
+"""MediaKit converter - extract audio (MP3/WAV/M4A/FLAC/Opus) or convert
+video from one format to another (MP4/MKV/WebM/AVI/MOV) with ffmpeg.
 
 Examples:
     python convert.py video.mp4
     python convert.py clip1.mp4 clip2.mkv --to wav -o "D:\\Music"
     python convert.py "C:\\Videos" --to mp3 --recursive
+    python convert.py movie.mkv --to mp4 --mode copy                (remux, lossless)
+    python convert.py movie.webm --to mp4 --mode encode --crf 20     (re-encode)
     python convert.py                       (interactive prompts)
 """
 
@@ -30,6 +33,12 @@ PRESET_LABELS = [
     ("M4A · AAC 192 kbps", "m4a", 192),
     ("FLAC · lossless", "flac", 0),
     ("Opus · 96 kbps  -  speech / tiny files", "opus", 96),
+    ("MP4 · remux (copy, fastest)", "mp4", 0),
+    ("MKV · remux (copy, fastest)", "mkv", 0),
+    ("WebM · remux (copy, fastest)", "webm", 0),
+    ("MP4 · H.264 encode", "mp4", 23),
+    ("MKV · H.264 encode", "mkv", 23),
+    ("WebM · VP9 encode", "webm", 23),
 ]
 
 
@@ -78,12 +87,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="media files, folders, or glob patterns (drag and drop works)",
     )
     parser.add_argument(
-        "-t", "--to", choices=mk_core.AUDIO_FORMATS,
+        "-t", "--to", choices=(*mk_core.AUDIO_FORMATS, *mk_core.VIDEO_FORMATS),
         help="output format (asked interactively when omitted)",
     )
     parser.add_argument(
         "-b", "--bitrate", type=int, default=320,
         help="bitrate in kbps for MP3/M4A (default: 320; Opus uses half)",
+    )
+    parser.add_argument(
+        "--mode", choices=("copy", "encode"), default="copy",
+        help="video conversion mode: copy remuxes without re-encoding "
+             "(fastest, lossless); encode re-encodes video (default: copy)",
+    )
+    parser.add_argument(
+        "--crf", type=int, default=23,
+        help="quality for video encode (lower = better, default: 23)",
+    )
+    parser.add_argument(
+        "--preset", type=str, default="medium",
+        help="encoder speed preset for video encode (default: medium)",
     )
     parser.add_argument(
         "-o", "--out", type=Path,
@@ -146,10 +168,24 @@ def main(argv: list[str] | None = None) -> int:
         f"[dim]Output:[/dim] [white]{outdir}[/white]\n"
     )
 
-    results, errors = mk_ui.convert_batch(
-        items, fmt, outdir,
-        bitrate=bitrate, overwrite=args.overwrite,
-    )
+    if fmt in mk_core.VIDEO_FORMATS:
+        if args.to:
+            mode, crf, preset = args.mode, args.crf, args.preset
+        else:
+            # interactive presets store crf in bitrate; bitrate==0 => copy/remux
+            mode = "copy" if bitrate == 0 else "encode"
+            crf = bitrate if bitrate > 0 else 23
+            preset = "medium"
+        results, errors = mk_ui.convert_batch(
+            items, fmt, outdir,
+            mode=mode, crf=crf, preset=preset,
+            overwrite=args.overwrite,
+        )
+    else:
+        results, errors = mk_ui.convert_batch(
+            items, fmt, outdir,
+            bitrate=bitrate, overwrite=args.overwrite,
+        )
     console.print()
     mk_ui.show_results(results, errors)
 

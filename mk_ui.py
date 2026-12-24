@@ -181,6 +181,9 @@ def convert_batch(
     *,
     bitrate: int = 320,
     sample_rate: int = 44100,
+    mode: str = "copy",
+    crf: int = 23,
+    preset: str = "medium",
     overwrite: bool = False,
 ) -> tuple[list[tuple[Path, Path]], list[tuple[Path, str]]]:
     """Convert files one by one with a progress bar. Returns (results, errors)."""
@@ -221,15 +224,19 @@ def convert_batch(
                     )
 
             try:
-                output = mk_core.convert_to_audio(
-                    source,
-                    fmt,
-                    outdir,
-                    bitrate=bitrate,
-                    sample_rate=sample_rate,
-                    on_progress=on_progress,
-                    overwrite=overwrite,
-                )
+                if fmt in mk_core.VIDEO_FORMATS:
+                    output = mk_core.convert_to_video(
+                        source, fmt, outdir,
+                        mode=mode, crf=crf, preset=preset,
+                        on_progress=on_progress, overwrite=overwrite,
+                    )
+                else:
+                    output = mk_core.convert_to_audio(
+                        source, fmt, outdir,
+                        bitrate=bitrate,
+                        sample_rate=sample_rate,
+                        on_progress=on_progress, overwrite=overwrite,
+                    )
             except mk_core.MediaKitError as exc:
                 progress.update(task, description="[red]failed", stats="")
                 errors.append((source, str(exc)))

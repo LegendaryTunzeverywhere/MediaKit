@@ -27,21 +27,34 @@ AUDIO_PRESETS = [
     ("Opus · 96 kbps  -  speech / tiny files", "opus", 96),
 ]
 
+VIDEO_PRESETS = [
+    ("MP4 · remux (copy, fastest)", "mp4", 0),
+    ("MKV · remux (copy, fastest)", "mkv", 0),
+    ("WebM · remux (copy, fastest)", "webm", 0),
+    ("MP4 · H.264 encode", "mp4", 23),
+    ("MKV · H.264 encode", "mkv", 23),
+    ("WebM · VP9 encode", "webm", 23),
+]
+
 DOWNLOAD_CHOICES = [
-    {"name": "Video · best available quality", "value": ("video", "best", None, 0)},
-    {"name": "Video · up to 1080p", "value": ("video", "1080", None, 0)},
-    {"name": "Video · up to 720p", "value": ("video", "720", None, 0)},
-    {"name": "Video · up to 480p (smaller file)", "value": ("video", "480", None, 0)},
+    {"name": "Video Â· best available quality", "value": ("video", "best", None, 0)},
+    {"name": "Video Â· up to 1080p", "value": ("video", "1080", None, 0)},
+    {"name": "Video Â· up to 720p", "value": ("video", "720", None, 0)},
+    {"name": "Video Â· up to 480p (smaller file)", "value": ("video", "480", None, 0)},
     Separator("  Audio only"),
-    {"name": "Audio · MP3 320 kbps", "value": ("audio", "best", "mp3", 320)},
-    {"name": "Audio · MP3 192 kbps", "value": ("audio", "best", "mp3", 192)},
-    {"name": "Audio · WAV (uncompressed)", "value": ("audio", "best", "wav", 0)},
-    {"name": "Audio · M4A (AAC 192 kbps)", "value": ("audio", "best", "m4a", 192)},
-    {"name": "Audio · FLAC (lossless)", "value": ("audio", "best", "flac", 0)},
+    {"name": "Audio Â· MP3 320 kbps", "value": ("audio", "best", "mp3", 320)},
+    {"name": "Audio Â· MP3 192 kbps", "value": ("audio", "best", "mp3", 192)},
+    {"name": "Audio Â· WAV (uncompressed)", "value": ("audio", "best", "wav", 0)},
+    {"name": "Audio Â· M4A (AAC 192 kbps)", "value": ("audio", "best", "m4a", 192)},
+    {"name": "Audio Â· FLAC (lossless)", "value": ("audio", "best", "flac", 0)},
 ]
 
 CONVERT_CHOICES = [
     {"name": label, "value": (fmt, bitrate)} for label, fmt, bitrate in AUDIO_PRESETS
+]
+
+VIDEO_CONVERT_CHOICES = [
+    {"name": label, "value": (fmt, bitrate)} for label, fmt, bitrate in VIDEO_PRESETS
 ]
 
 YES = {"name": "Yes", "value": True}
@@ -97,11 +110,11 @@ def ask_url() -> str:
         return url.strip()
 
 
-def ask_audio_preset(message: str = "Convert to:") -> tuple[str, int]:
+def ask_audio_preset(message: str = "Convert to:", choices: list | None = None) -> tuple[str, int]:
     choice = inquirer.select(
         message=message,
-        choices=CONVERT_CHOICES,
-        default=CONVERT_CHOICES[0]["value"],
+        choices=choices or CONVERT_CHOICES,
+        default=(choices or CONVERT_CHOICES)[0]["value"],
         qmark=">",
         pointer=">",
         amark=">",
@@ -265,6 +278,62 @@ def flow_convert(config: dict) -> None:
     finish_convert(items, fmt, bitrate, folder, config)
 
 
+def flow_convert_video(config: dict) -> None:
+    raw = inquirer.text(
+        message="Drop a video file here or paste one or more paths:",
+        qmark=">",
+        amark=">",
+    ).execute()
+    items = mk_core.expand_inputs(parse_paths(raw))
+    if not items:
+        mk_ui.show_error(
+            "No video files were found. Drag a file into this window or paste its full path.",
+            "Nothing to convert",
+        )
+        return
+
+    try:
+        mk_core.require_ffmpeg()
+    except mk_core.MediaKitError as exc:
+        mk_ui.show_error(str(exc), "ffmpeg missing")
+        return
+
+    mk_ui.show_inputs(items)
+    fmt, bitrate = ask_audio_preset("Convert video to:", choices=VIDEO_CONVERT_CHOICES)
+    folder = ask_folder(mk_core.get_output_dir(config))
+    remember_folder(config, folder)
+    folder.mkdir(parents=True, exist_ok=True)
+
+    mode = "copy" if bitrate == 0 else "encode"
+    crf = bitrate if bitrate > 0 else 23
+    preset = "medium"
+    console.print(
+        f"\n[bold cyan]Converting {len(items)} file(s) to {fmt.upper()} ({mode})[/bold cyan]"
+    )
+    console.print(f"[dim]Saving to {folder}[/dim]\n")
+    results, errors = mk_ui.convert_batch(
+        items, fmt, folder,
+        mode=mode, crf=crf, preset=preset,
+    )
+    console.print()
+    mk_ui.show_results(results, errors)
+
+    if results:
+        open_now = inquirer.select(
+            message="Open the output folder?",
+            choices=[YES, NO],
+            default=True,
+            qmark=">",
+            pointer=">",
+            amark=">",
+        ).execute()
+        if open_now:
+            try:
+                mk_core.open_folder(folder)
+            except mk_core.MediaKitError as exc:
+                mk_ui.show_error(str(exc))
+
+
 def flow_batch(config: dict) -> None:
     folder = ask_folder(Path.home() / "Downloads", "Folder to scan:")
     recursive = inquirer.select(
@@ -312,6 +381,7 @@ def flow_open(config: dict) -> None:
 MENU = [
     {"name": "Download a video or audio link", "value": "download"},
     {"name": "Convert a file to MP3 / WAV", "value": "convert"},
+    {"name": "Convert video between formats", "value": "convert_video"},
     {"name": "Batch convert a folder", "value": "batch"},
     {"name": "Open the output folder", "value": "open"},
     Separator(),
@@ -327,6 +397,7 @@ def main() -> int:
     actions = {
         "download": flow_download,
         "convert": flow_convert,
+        "convert_video": flow_convert_video,
         "batch": flow_batch,
         "open": flow_open,
     }

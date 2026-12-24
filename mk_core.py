@@ -27,6 +27,11 @@ AUDIO_EXT = {
     "mp3": ".mp3", "wav": ".wav", "m4a": ".m4a", "flac": ".flac", "opus": ".opus",
 }
 
+VIDEO_FORMATS = ("mp4", "mkv", "webm", "avi", "mov")
+VIDEO_EXT = {
+    "mp4": ".mp4", "mkv": ".mkv", "webm": ".webm", "avi": ".avi", "mov": ".mov",
+}
+
 ProgressCallback = Callable[[float | None, float], None]
 
 
@@ -296,6 +301,120 @@ def convert_to_audio(
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(source),
         "-vn", *_audio_codec_args(fmt, bitrate, sample_rate),
+        "-progress", "pipe:1", "-nostats",
+        str(target),
+    ]
+
+    try:
+        proc = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as exc:
+        raise MediaKitError(f"Could not start ffmpeg: {exc}") from exc
+
+    def emit(fraction: float | None, seconds: float) -> None:
+        if on_progress is None:
+            return
+        try:
+            on_progress(fraction, seconds)
+        except Exception:
+            pass
+
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        line = line.strip()
+        if line.startswith(("out_time_us=", "out_time_ms=")):
+            try:
+                seconds = int(line.split("=", 1)[1]) / 1_000_000
+            except ValueError:
+                continue
+            fraction = None
+            if duration and duration > 0:
+                fraction = max(0.0, min(seconds / duration, 0.999))
+            emit(fraction, seconds)
+        elif line == "progress=end" and duration:
+            emit(1.0, duration)
+
+    proc.wait()
+    stderr = proc.stderr.read() if proc.stderr else ""
+    if proc.returncode != 0:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        detail = stderr.strip().splitlines()[-1] if stderr.strip() else f"exit code {proc.returncode}"
+        raise MediaKitError(f"ffmpeg could not convert {source.name}: {detail}")
+
+    if not target.exists():
+        raise MediaKitError(f"Conversion finished but no file was written for {source.name}")
+    emit(1.0, duration or 0)
+    return target
+
+
+# --------------------------------------------------------------------------- #
+# Video conversion
+# --------------------------------------------------------------------------- #
+
+def _video_codec_args(fmt: str, mode: str, crf: int, preset: str) -> list[str]:
+    if mode == "copy":
+        return ["-c", "copy"]
+    if fmt in ("mp4", "mov", "mkv", "avi"):
+        return [
+            "-c:v", "libx264", "-c:a", "copy",
+            "-crf", str(crf), "-preset", preset,
+        ]
+    if fmt == "webm":
+        return [
+            "-c:v", "libvpx-vp9", "-c:a", "libopus",
+            "-crf", str(crf), "-b:v", "0", "-row-mt", "1",
+        ]
+    raise MediaKitError(f"Unsupported video format: {fmt}")
+
+
+def convert_to_video(
+    source: Path | str,
+    fmt: str,
+    outdir: Path | str,
+    *,
+    mode: str = "copy",
+    crf: int = 23,
+    preset: str = "medium",
+    on_progress: ProgressCallback | None = None,
+    overwrite: bool = False,
+) -> Path:
+    """Convert `source` video to `fmt` video format (mp4, mkv, webm, avi, mov).
+
+    With mode="copy" the streams are remuxed without re-encoding (fastest,
+    lossless). With mode="encode" the video is re-encoded (libx264 / libvpx-vp9)
+    and audio is copied.
+    """
+    source = Path(source)
+    if not source.is_file():
+        raise MediaKitError(f"File not found: {source}")
+    if fmt not in VIDEO_FORMATS:
+        raise MediaKitError(f"Unsupported format '{fmt}'. Choose from: {', '.join(VIDEO_FORMATS)}")
+
+    ffmpeg, _ = require_ffmpeg()
+    outdir = Path(outdir).expanduser()
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    target = outdir / f"{source.stem}{VIDEO_EXT[fmt]}"
+    if overwrite:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+    else:
+        target = unique_path(target)
+
+    duration = probe_duration(source)
+
+    args = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(source),
+        *_video_codec_args(fmt, mode, crf, preset),
         "-progress", "pipe:1", "-nostats",
         str(target),
     ]
